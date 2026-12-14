@@ -31,7 +31,7 @@ and `Program.cs` wires everything to Home Assistant via `nanoFramework.HomeAssis
 ## Wiring, and why it must fail open
 
 ```
-  ESP32 GPIO19 ──► relay stage input ──► relay coil          (pull-down on the input)
+  ESP32 GPIO8  ──► relay stage input ──► relay coil          (pull-down on the input)
                                           │
                                           └─ NO contact ──► panic zone terminals on the panel
                                                             (in series with whatever end-of-line
@@ -49,8 +49,10 @@ power-on). In those moments an ESP32 pin is high-impedance, so:
 - Give the relay stage's input a **pull-down** (or use a driver that reads a floating input
   as off), so a floating pin cannot energise it.
 - Avoid ESP32 strapping pins and pins that toggle during boot for your board variant. The
-  default GPIO19 is only a placeholder copied from `AlarmSilencer`: on some variants (for
-  example ESP32-C3) it is also a USB pin, so confirm it on the board you use.
+  relay pin is `PanicRelayPin` in `Program.cs` (GPIO8 as shipped). Which pins are safe
+  depends on the variant: GPIO8 is a strapping pin on the ESP32-C3 and drives the on-board
+  LED on many boards, and GPIO6-11 are wired to the flash on a classic ESP32. Confirm the
+  pin against your board's pinout and bench-test it across resets before connecting the panel.
 - Prefer an **active-high** stage (the default): the pin idles low, so "open" is also what a
   pull-down gives you while the pin floats. If you must use an active-low module, set
   `RelayActiveHigh = false` at the top of `Program.cs`, and bench-test it across resets

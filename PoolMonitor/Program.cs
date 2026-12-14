@@ -30,9 +30,14 @@ namespace PoolMonitor
         private const byte ConvertTemperatureCommand = 0x44;
         private const byte ReadScratchpadCommand = 0xBE;
 
-        // Relay module is active-low (same convention as AlarmSilencer's relay): Low energizes
-        // the relay, High releases it.
+        // The relay module is active-high (unlike AlarmSilencer's): High energizes a relay, Low
+        // releases it. Confirmed on the light relay, which is wired NO and lights up on High.
         private const int PoolPumpRelayPin = 13;
+
+        // Pool light relay, wired to the NO contact, so High turns the light on. GPIO 27 is not a
+        // strapping pin, and Espressif's reset table lists it with output disabled and no pull both
+        // at and after reset, so nothing pulls it High during boot.
+        private const int PoolLightRelayPin = 27;
 
         // nanoFramework has no timezone database, so the schedule is interpreted against a fixed
         // offset from UTC. South Africa Standard Time does not observe daylight saving.
@@ -46,12 +51,14 @@ namespace PoolMonitor
         private static HomeAssistantNumber _temperatureSensor;
         private static HomeAssistantNumber _orpSensor;
         private static HomeAssistantSwitch _poolPumpRelay;
+        private static HomeAssistantSwitch _poolLightRelay;
         private static HomeAssistantTime _poolPumpOnTime;
         private static HomeAssistantTime _poolPumpOffTime;
 
         private static AdcChannel _orpChannel;
         private static OneWireHost _oneWire;
         private static GpioPin _poolPumpRelayPin;
+        private static GpioPin _poolLightRelayPin;
 
         // Tracks the local calendar day (as yyyymmdd) each schedule edge last fired on, so a
         // once-a-minute-resolution check triggers each edge exactly once per day instead of on
@@ -72,7 +79,7 @@ namespace PoolMonitor
 
                 InitializeHomeAssistantComponent();
                 InitializeSensors();
-                InitializePoolPumpRelay();
+                InitializeRelays();
 
                 // requiresDateTime: true, so DateTime.UtcNow is valid by the time the schedule
                 // loop starts checking it below.
@@ -103,11 +110,17 @@ namespace PoolMonitor
             _oneWire = new OneWireHost();
         }
 
-        private static void InitializePoolPumpRelay()
+        private static void InitializeRelays()
         {
             var gpio = new GpioController();
+
             _poolPumpRelayPin = gpio.OpenPin(PoolPumpRelayPin, PinMode.Output);
             _poolPumpRelayPin.Write(PinValue.Low); // Ensure the relay is off initially
+
+            // nanoFramework's SetPinMode(Output) always comes up driving Low before any Write can
+            // run. Low is off for this relay, so the light can't flash on while the pin is set up.
+            _poolLightRelayPin = gpio.OpenPin(PoolLightRelayPin, PinMode.Output);
+            _poolLightRelayPin.Write(PinValue.Low); // Ensure the light is off initially
         }
 
         private static void SensorReadLoop()
@@ -185,6 +198,7 @@ namespace PoolMonitor
             }
 
             _poolPumpRelay.PublishState(_poolPumpRelay.State);
+            _poolLightRelay.PublishState(_poolLightRelay.State);
 
             // Home Assistant does not resend the last command on reconnect. Re-subscribing to our
             // own retained schedule state topics is what lets a user's on/off times set from the UI
@@ -201,6 +215,16 @@ namespace PoolMonitor
 
             bool connected = _homeAssistant != null && _homeAssistant.IsConnected;
             Console.WriteLine("Pool pump relay set to " + (on ? "ON" : "OFF")
+                + (connected ? " (published)" : " (MQTT down, not published)"));
+        }
+
+        private static void SetPoolLightRelay(bool on)
+        {
+            _poolLightRelayPin.Write(on ? PinValue.High : PinValue.Low);
+            _poolLightRelay.PublishState(on ? "ON" : "OFF");
+
+            bool connected = _homeAssistant != null && _homeAssistant.IsConnected;
+            Console.WriteLine("Pool light relay set to " + (on ? "ON" : "OFF")
                 + (connected ? " (published)" : " (MQTT down, not published)"));
         }
 
@@ -358,6 +382,7 @@ namespace PoolMonitor
             _orpSensor = _homeAssistant.AddSensor("orp", "ORP", "mV", HomeAssistantDeviceClass.Voltage);
 
             _poolPumpRelay = _homeAssistant.AddSwitch("pool_pump", "Pool Pump");
+            _poolLightRelay = _homeAssistant.AddSwitch("pool_light", "Pool Light");
             _poolPumpOnTime = _homeAssistant.AddTime("pool_pump_on_time", "Pool Pump On Time", DefaultPoolPumpOnTime);
             _poolPumpOffTime = _homeAssistant.AddTime("pool_pump_off_time", "Pool Pump Off Time", DefaultPoolPumpOffTime);
         }
@@ -384,6 +409,10 @@ namespace PoolMonitor
                 else if (topic == _poolPumpRelay.CommandTopic)
                 {
                     SetPoolPumpRelay(payload == "ON");
+                }
+                else if (topic == _poolLightRelay.CommandTopic)
+                {
+                    SetPoolLightRelay(payload == "ON");
                 }
                 else if (topic == _poolPumpOnTime.CommandTopic)
                 {
